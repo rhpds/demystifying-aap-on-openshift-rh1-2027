@@ -1,3 +1,0 @@
-= Conclusion
-
-include::module-06-conclusion.adoc[]
