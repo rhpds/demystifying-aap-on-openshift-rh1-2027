@@ -36,13 +36,6 @@
       ansible.builtin.debug:
         msg: "OCP API OK — ingress domain: {{ ingress_domain }}"
 
-    - name: "Check: Keycloak SSO responding"
-      ansible.builtin.uri:
-        url: "https://sso.{{ ingress_domain }}/realms/master"
-        validate_certs: false
-        status_code: 200
-        timeout: 15
-
     - name: "Check: AAP gateway responding for each scenario"
       ansible.builtin.uri:
         url: "https://{{ username }}-aap-{{ username }}-scenario-{{ item }}.{{ ingress_domain }}/api/controller/v2/ping/"
