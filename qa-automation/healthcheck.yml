@@ -30,15 +30,20 @@
 
     - name: Set ingress domain from Showroom env var
       ansible.builtin.set_fact:
-        ingress_domain: "{{ lookup('env', 'openshift_apps_domain') }}"
+        ingress_domain: >-
+          {{ lookup('env', 'DOMAIN')
+             | default(lookup('env', 'openshift_apps_domain'), true)
+             | default(lookup('env', 'OPENSHIFT_CLUSTER_INGRESS_DOMAIN'), true) }}
 
-    - name: "Check: OCP API reachable"
-      ansible.builtin.debug:
-        msg: "OCP API OK — ingress domain: {{ ingress_domain }}"
+    - name: Require ingress domain
+      ansible.builtin.assert:
+        that:
+          - ingress_domain | length > 0
+        fail_msg: "ingress domain not set — expected DOMAIN env from showroom deployer"
 
     - name: "Check: AAP gateway responding for each scenario"
       ansible.builtin.uri:
-        url: "https://{{ username }}-aap-{{ username }}-scenario-{{ item }}.{{ ingress_domain }}/api/controller/v2/ping/"
+        url: "https://{{ username }}-aap-{{ username }}-scenario-{{ item }}.{{ ingress_domain }}/api/gateway/v1/ping/"
         validate_certs: false
         status_code: [200, 401]
         timeout: 15
