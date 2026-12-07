@@ -129,7 +129,7 @@ spec:
           memory: 1Gi
 
 {{- else }}
-  # Scenarios 2-3: Controller + Hub. Identical base spec — clean AAP deployed.
+  # Scenarios 2-3: Controller only. Identical base spec — clean AAP deployed.
   # The break is applied by the student via AAP job templates pre-loaded in their
   # Controller instance (converted from break.yml roles in rh1-aap-troubleshooting).
   controller:
@@ -144,33 +144,6 @@ spec:
   eda:
     disabled: true
   hub:
-    disabled: false
-    file_storage_size: {{ .Values.aap.hub.fileStorageSize }}
-    file_storage_access_mode: {{ .Values.aap.hub.fileStorageAccessMode }}
-    file_storage_storage_class: {{ .Values.aap.hub.fileStorageClass }}
-    api:
-      resource_requirements:
-        requests:
-          cpu: 400m
-          memory: 500Mi
-        limits:
-          cpu: 1000m
-          memory: 1Gi
-    content:
-      resource_requirements:
-        requests:
-          cpu: 100m
-          memory: 200Mi
-        limits:
-          cpu: 500m
-          memory: 800Mi
-    worker:
-      resource_requirements:
-        requests:
-          cpu: 400m
-          memory: 500Mi
-        limits:
-          cpu: 1000m
-          memory: 1Gi
+    disabled: true
 
 {{- end }}
