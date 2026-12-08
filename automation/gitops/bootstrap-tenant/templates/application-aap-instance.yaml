@@ -57,4 +57,13 @@ spec:
       - CreateNamespace=false   # pre-created by ocp4_workload_tenant_namespace
       - SkipDryRunOnMissingResource=true
       - SkipHealthCheck=true
+    # Explicit retry (ArgoCD's default gave up after 5). With 15 tenants per
+    # cluster, syncs can be interrupted while the controller is under memory
+    # pressure; 10 retries with backoff up to 5m allows about 35 minutes to recover.
+    retry:
+      limit: 10
+      backoff:
+        duration: 15s
+        factor: 2
+        maxDuration: 5m
 {{- end }}
