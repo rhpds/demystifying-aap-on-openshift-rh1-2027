@@ -7,7 +7,11 @@ metadata:
   name: aap-instance-{{ $.Values.tenant.username }}-scenario-{{ $scenario }}
   namespace: openshift-gitops
   annotations:
-    argocd.argoproj.io/sync-wave: "0"
+    # One scenario per wave: each scenario's AAP operator install starts after
+    # the previous one is healthy (needs the Application health check set in
+    # AgV ocp4_workload_openshift_gitops_resource_health). This avoids many
+    # concurrent InstallPlans racing on the shared AAP CRDs.
+    argocd.argoproj.io/sync-wave: "{{ $scenario }}"
   finalizers:
     - resources-finalizer.argocd.argoproj.io
 spec:

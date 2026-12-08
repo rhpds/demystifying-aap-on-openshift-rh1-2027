@@ -1,3 +1,12 @@
 bootstrap:
   repoURL: https://github.com/rhpds/demystifying-aap-on-openshift-rh1-2027
   targetRevision: main
+
+# Self-heal for per-tenant AAP operator InstallPlans that fail on CRD update
+# conflicts when many tenants install at once (see templates/installplan-healer.yaml).
+installplanHealer:
+  enabled: true
+  namespace: aap-installplan-healer
+  schedule: "*/2 * * * *"
+  gapSeconds: 30
+  image: registry.redhat.io/openshift4/ose-cli-rhel9:latest

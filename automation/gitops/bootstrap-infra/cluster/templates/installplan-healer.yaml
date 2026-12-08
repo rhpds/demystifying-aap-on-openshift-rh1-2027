@@ -1,0 +1,138 @@
+{{- /*
+Self-heal for per-tenant AAP operator installs.
+
+Each scenario namespace installs its own AAP operator (part of the lab). With
+many tenants per cluster, concurrent InstallPlans race to update the same
+cluster-scoped AAP CRDs and some fail with "the object has been modified".
+OLM never retries a failed InstallPlan, so the scenario stays without AAP.
+
+Every 2 minutes this job finds AAP Subscriptions with InstallPlanFailed and,
+one namespace at a time, deletes the failed InstallPlan, the unfinished AAP
+CSV and the Subscription, then asks ArgoCD to resync the aap-instance app,
+which recreates the Subscription. Runs once per cluster; not visible to
+students.
+*/ -}}
+{{- $ns := .Values.installplanHealer.namespace }}
+{{- if .Values.installplanHealer.enabled }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: installplan-healer
+  namespace: {{ $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: aap-installplan-healer
+rules:
+  - apiGroups: [operators.coreos.com]
+    resources: [subscriptions, installplans, clusterserviceversions]
+    verbs: [get, list, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: aap-installplan-healer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: aap-installplan-healer
+subjects:
+  - kind: ServiceAccount
+    name: installplan-healer
+    namespace: {{ $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aap-installplan-healer
+  namespace: openshift-gitops
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aap-installplan-healer
+  namespace: openshift-gitops
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aap-installplan-healer
+subjects:
+  - kind: ServiceAccount
+    name: installplan-healer
+    namespace: {{ $ns }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: aap-installplan-healer
+  namespace: {{ $ns }}
+spec:
+  schedule: {{ .Values.installplanHealer.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 1500
+      template:
+        spec:
+          serviceAccountName: installplan-healer
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: healer
+              image: {{ .Values.installplanHealer.image }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: [ALL]
+              resources:
+                requests: {cpu: 10m, memory: 64Mi}
+                limits: {cpu: 200m, memory: 256Mi}
+              env:
+                - name: GAP_SECONDS
+                  value: {{ .Values.installplanHealer.gapSeconds | quote }}
+              command: [/bin/bash, -c]
+              args:
+                - |
+                  set -u
+                  SUB=ansible-automation-platform-operator
+                  failed=$(oc get subscriptions.operators.coreos.com -A \
+                    -o jsonpath='{range .items[?(@.metadata.name=="'"$SUB"'")]}{.metadata.namespace}{" "}{.status.conditions[?(@.type=="InstallPlanFailed")].status}{"\n"}{end}' \
+                    | awk '$2=="True"{print $1}')
+                  [ -z "$failed" ] && { echo "no failed AAP InstallPlans"; exit 0; }
+                  for ns in $failed; do
+                    echo "healing $ns"
+                    oc -n "$ns" get installplans -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{"\n"}{end}' \
+                      | awk '$2=="Failed"{print $1}' | xargs -r -n1 oc -n "$ns" delete installplan --wait=false
+                    oc -n "$ns" get csv -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{"\n"}{end}' \
+                      | awk '$1 ~ /^aap-operator\./ && $2!="Succeeded"{print $1}' | xargs -r -n1 oc -n "$ns" delete csv --wait=false
+                    oc -n "$ns" delete subscription.operators.coreos.com "$SUB" --wait=false --ignore-not-found
+                    app="aap-instance-$ns"
+                    phase=$(oc -n openshift-gitops get applications.argoproj.io "$app" -o jsonpath='{.status.operationState.phase}' 2>/dev/null || true)
+                    if [ "$phase" = "Running" ]; then
+                      oc -n openshift-gitops patch applications.argoproj.io "$app" --type merge \
+                        -p '{"status":{"operationState":{"phase":"Terminating"}}}' || true
+                      sleep 10
+                    fi
+                    oc -n openshift-gitops patch applications.argoproj.io "$app" --type merge \
+                      -p '{"operation":{"initiatedBy":{"username":"installplan-healer"},"sync":{"syncStrategy":{"hook":{}}}}}' \
+                      || echo "WARN: could not resync $app"
+                    sleep "$GAP_SECONDS"
+                  done
+{{- end }}
