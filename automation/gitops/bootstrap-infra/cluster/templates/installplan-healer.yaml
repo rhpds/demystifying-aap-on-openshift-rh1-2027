@@ -6,9 +6,10 @@ many tenants per cluster, concurrent InstallPlans race to update the same
 cluster-scoped AAP CRDs and some fail with "the object has been modified".
 OLM never retries a failed InstallPlan, so the scenario stays without AAP.
 
-Every 2 minutes this job finds AAP Subscriptions with InstallPlanFailed and,
-one namespace at a time, deletes the failed InstallPlan, the unfinished AAP
-CSV and the Subscription, then asks ArgoCD to resync the aap-instance app,
+Every 2 minutes this job finds AAP Subscriptions with InstallPlanFailed, or
+ResolutionFailed caused by an orphaned aap-operator CSV, and, one namespace at
+a time, deletes the failed InstallPlan, the AAP operator CSV (any phase, so no
+orphan is left) and the Subscription, then asks ArgoCD to resync the aap-instance app,
 which recreates the Subscription. Runs once per cluster; not visible to
 students.
 */ -}}
@@ -112,16 +113,19 @@ spec:
                 - |
                   set -u
                   SUB=ansible-automation-platform-operator
+                  # 1) InstallPlanFailed (CRD update conflict)
+                  # 2) ResolutionFailed because an aap-operator CSV exists that no
+                  #    Subscription owns (left over when a Subscription is recreated)
                   failed=$(oc get subscriptions.operators.coreos.com -A \
-                    -o jsonpath='{range .items[?(@.metadata.name=="'"$SUB"'")]}{.metadata.namespace}{" "}{.status.conditions[?(@.type=="InstallPlanFailed")].status}{"\n"}{end}' \
-                    | awk '$2=="True"{print $1}')
-                  [ -z "$failed" ] && { echo "no failed AAP InstallPlans"; exit 0; }
+                    -o jsonpath='{range .items[?(@.metadata.name=="'"$SUB"'")]}{.metadata.namespace}{"|"}{.status.conditions[?(@.type=="InstallPlanFailed")].status}{"|"}{.status.conditions[?(@.type=="ResolutionFailed")].message}{"\n"}{end}' \
+                    | awk -F'|' '$2=="True" || ($3 ~ ("@existing/" $1 "//aap-operator")) {print $1}' | sort -u)
+                  [ -z "$failed" ] && { echo "no failed AAP operator installs"; exit 0; }
                   for ns in $failed; do
                     echo "healing $ns"
                     oc -n "$ns" get installplans -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{"\n"}{end}' \
                       | awk '$2=="Failed"{print $1}' | xargs -r -n1 oc -n "$ns" delete installplan --wait=false
                     oc -n "$ns" get csv -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{"\n"}{end}' \
-                      | awk '$1 ~ /^aap-operator\./ && $2!="Succeeded"{print $1}' | xargs -r -n1 oc -n "$ns" delete csv --wait=false
+                      | awk '$1 ~ /^aap-operator\./{print $1}' | xargs -r -n1 oc -n "$ns" delete csv --wait=false
                     oc -n "$ns" delete subscription.operators.coreos.com "$SUB" --wait=false --ignore-not-found
                     app="aap-instance-$ns"
                     phase=$(oc -n openshift-gitops get applications.argoproj.io "$app" -o jsonpath='{.status.operationState.phase}' 2>/dev/null || true)
